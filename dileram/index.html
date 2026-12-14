@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>Объекты для партнёров — АКВАСТОП</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0F2A4A;
+  font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1C2430}
+form{background:#fff;padding:32px 30px;border-radius:16px;width:min(340px,86vw);box-shadow:0 10px 40px #0005}
+h1{font-size:20px;margin:0 0 4px}p{margin:0 0 18px;color:#6B7684;font-size:14px}
+input{width:100%;box-sizing:border-box;padding:12px 14px;border:1px solid #C9D2DD;border-radius:10px;font-size:16px}
+button{margin-top:12px;width:100%;padding:12px;border:0;border-radius:10px;background:#1560BD;color:#fff;font-size:16px;cursor:pointer}
+.err{color:#C0392B;font-size:14px;margin-top:10px;min-height:20px}
+</style></head><body>
+<form id="f"><h1>Объекты для партнёров</h1><p>Введите код, который вам выдали в АКВАСТОП. Браузер его запомнит.</p>
+<input id="pw" autocomplete="off" autocapitalize="none" placeholder="Например: сосна-482-гроза" autofocus>
+<button>Войти</button><div class="err" id="err"></div></form>
+<script>
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+async function open_(code, quiet){
+  code = code.trim().toLowerCase().replace(/ё/g, 'ё');
+  try {
+    const id = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('akva:' + code))).slice(0, 24);
+    const r = await fetch('d/' + id + '.json', {cache: 'no-store'});
+    if (!r.ok) throw 0;
+    const D = await r.json();
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({name: 'PBKDF2', salt: b64(D.salt), iterations: D.iter, hash: 'SHA-256'},
+      base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
+    const html = new TextDecoder().decode(await crypto.subtle.decrypt({name: 'AES-GCM', iv: b64(D.iv)}, key, b64(D.data)));
+    try { localStorage.setItem('akva_dealer_code', code); } catch (e) {}
+    document.open(); document.write(html); document.close();
+  } catch (e) {
+    try { localStorage.removeItem('akva_dealer_code'); } catch (e) {}
+    if (!quiet) document.getElementById('err').textContent = 'Код не подошёл. Проверьте написание или спросите у менеджера.';
+  }
+}
+document.getElementById('f').onsubmit = e => { e.preventDefault(); document.getElementById('err').textContent = 'Открываю…';
+  open_(document.getElementById('pw').value, false); };
+let saved = null; try { saved = localStorage.getItem('akva_dealer_code'); } catch (e) {}
+if (saved) open_(saved, true);
+</script></body></html>
