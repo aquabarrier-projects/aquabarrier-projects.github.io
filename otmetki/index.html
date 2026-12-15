@@ -655,7 +655,7 @@ $('#csv').onclick = () => {
 $('#page').onclick = () => {
   const list = window._res || [], t = mode === 'tenders';
   if (!list.length) return alert('Список пуст — выгружать нечего.');
-  const title = t ? 'Открытые торги' : mode === 'mine' ? 'Интересные объекты' : 'Объекты';
+  const title = t ? 'Открытые торги' : 'Выбранные объекты';
   const clean = ({_h, ...r}) => ({...r, mark: false});
   const {sync, ...meta} = M;
   Object.assign(meta, {pub: true, title, types: M.types.filter(x => list.some(r => r.type === x))});
