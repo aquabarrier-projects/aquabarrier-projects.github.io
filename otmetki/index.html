@@ -771,31 +771,65 @@ function zipStore(files){                                    // files: [[имя,
   return new Blob([...parts, ...cen, new Uint8Array([0x50,0x4b,5,6, 0,0, 0,0, ...u16(files.length), ...u16(files.length), ...u32(cl), ...u32(off), 0,0])],
     {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
-function xlsx(head, widths, rows, name, styleOf){
-  const X = v => String(v ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').slice(0, 32000).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const col = i => String.fromCharCode(65 + i);
-  const cell = (v, i, r, st) => `<c r="${col(i)}${r}" s="${st}" t="inlineStr"><is><t xml:space="preserve">${X(v)}</t></is></c>`;
-  const rowsXml = [`<row r="1" ht="30" customHeight="1">${head.map((h, i) => cell(h, i, 1, 1)).join('')}</row>`]
-    .concat(rows.map((r, k) => `<row r="${k + 2}">${r.map((v, i) => cell(v, i, k + 2, styleOf ? styleOf(r, i) : 0)).join('')}</row>`));
-  const last = col(head.length - 1) + (rows.length + 1);
+/* оформление — как у таблицы «Актуальные объекты»: тёмно-синяя шапка с названием, голубая полоска,
+   Segoe UI 12, цветная ячейка типа, жирное название, без сетки, тонкая линия между строками */
+const XL = {navy: '0B2545', sky: '3FA9F5', line: 'DCE4EE', ink: '1F2A37', muted: '6B7785', blue: '1560BD', sub: 'A9C7EA',
+  marks: {'Интересно': 'FFF3C4', 'В работе': 'D6E6FA', 'Связались': 'D5F0E1', 'Не наш': 'E4E7EB', 'Не актуально': 'EFD9CC'}};
+function xlsx({title, subtitle, cols, items, name, sheet: sheetName}){
+  // cols: [{h: заголовок, w: ширина, v: значение(x), k: вид — num|name|type|mark|muted|link|links}]
+  const X = v => String(v ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').slice(0, 32000).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const col = i => (i >= 26 ? String.fromCharCode(64 + Math.floor(i / 26)) : '') + String.fromCharCode(65 + i % 26);
+  // шрифты: 0 обычный, 1 шапка таблицы, 2 жирный, 3 серый, 4 заголовок, 5 подзаголовок, 6 ссылка
+  const fonts = [[XL.ink, 12], [`FFFFFF`, 12, 1], [XL.ink, 12, 1], [XL.muted, 12], ['FFFFFF', 18, 1], [XL.sub, 12], [XL.blue, 12, 0, 1]];
+  const fills = [XL.navy, XL.sky], fillId = c => { let i = fills.indexOf(c); if (i < 0) { fills.push(c); i = fills.length - 1; } return i + 2; };
+  const xfs = [], xfKey = {}, xf = (font, fill, {v = 'top', h = 'left', wrap = 1, ind = 0, bd = 1} = {}) => {
+    const key = [font, fill, v, h, wrap, ind, bd].join('|');
+    if (!(key in xfKey)) { xfKey[key] = xfs.length;
+      xfs.push(`<xf numFmtId="0" fontId="${font}" fillId="${fill}" borderId="${bd}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="${h}" vertical="${v}"${wrap ? ' wrapText="1"' : ''}${ind ? ` indent="${ind}"` : ''}/></xf>`); }
+    return xfKey[key]; };
+  xf(0, 0, {bd: 0, wrap: 0});                                   // 0 — пустая ячейка по умолчанию
+  const navy = fillId(XL.navy), sky = fillId(XL.sky), n = cols.length, H = 6;
+  const C = (r, i, v, st) => v === '' || v == null ? `<c r="${col(i)}${r}" s="${st}"/>`
+    : `<c r="${col(i)}${r}" s="${st}" t="inlineStr"><is><t xml:space="preserve">${X(v)}</t></is></c>`;
+  const band = (r, ht, cells) => `<row r="${r}" ht="${ht}" customHeight="1">${cols.map((_, i) => cells[i] || C(r, i, '', xf(0, navy, {bd: 0}))).join('')}</row>`;
+  const rowsXml = [band(1, 5, {}), band(2, 26, {1: C(2, 1, title, xf(4, navy, {v: 'center', wrap: 0, bd: 0}))}),
+    band(3, 18, {1: C(3, 1, subtitle, xf(5, navy, {v: 'center', wrap: 0, bd: 0}))}), band(4, 6, {}),
+    `<row r="5" ht="3" customHeight="1">${cols.map((_, i) => C(5, i, '', xf(0, sky, {bd: 0}))).join('')}</row>`,
+    `<row r="${H}" ht="32" customHeight="1">${cols.map((c, i) => C(H, i, c.h, xf(1, navy, {v: 'center', ind: c.k === 'num' ? 0 : 1, h: c.k === 'num' ? 'center' : 'left'}))).join('')}</row>`];
+  items.forEach((x, k) => {
+    const r = H + 1 + k; let lines = 1;
+    const cells = cols.map((c, i) => {
+      let v = typeof c.v === 'function' ? c.v(x) : x[c.v]; v = v == null ? '' : String(v);
+      // высота строки — по самому длинному тексту (примерно: символов в строке ≈ ширина × 1,1)
+      if (c.k !== 'link') lines = Math.max(lines, v.split('\n').reduce((s, l) => s + (c.k === 'links' ? 1 : Math.max(1, Math.ceil(l.length / (c.w * 1.05)))), 0));
+      if (c.k === 'num') return C(r, i, k + 1, xf(3, 0, {h: 'center'}));
+      if (c.k === 'name') return C(r, i, v, xf(2, 0));
+      if (c.k === 'muted') return C(r, i, v, xf(3, 0));
+      if (c.k === 'type') return C(r, i, v, xf(2, fillId((M.typeColors[x.type] || 'F0F0F0').toUpperCase())));
+      if (c.k === 'mark') return C(r, i, v, XL.marks[v] ? xf(2, fillId(XL.marks[v])) : xf(0, 0));
+      if (c.k === 'link' && /^https?:\/\/\S+$/.test(v))       // одна ссылка — кликабельная «открыть»
+        return `<c r="${col(i)}${r}" s="${xf(6, 0)}" t="str"><f>HYPERLINK("${X(v)}","открыть →")</f><v>открыть →</v></c>`;
+      if (c.k === 'link' || c.k === 'links') return C(r, i, v, xf(6, 0));
+      return C(r, i, v, xf(0, 0));
+    });
+    return rowsXml.push(`<row r="${r}" ht="${Math.min(125, Math.max(34, 17 * lines + 6))}" customHeight="1">${cells.join('')}</row>`);
+  });
+  const nameCol = cols.findIndex(c => c.k === 'name'), split = nameCol >= 0 ? nameCol + 1 : 0;
+  const last = col(n - 1) + (H + Math.max(items.length, 1));
   const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
-<cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>
-<sheetData>${rowsXml.join('')}</sheetData><autoFilter ref="A1:${last}"/></worksheet>`;
-  const fills = ['FFF3C4', 'D6E6FA', 'D5F0E1', 'E4E7EB', 'EFD9CC'];   // статусы: Интересно, В работе, Связались, Не наш, Не актуально
-  const bd = '<border><left style="thin"><color rgb="FFD0D5DB"/></left><right style="thin"><color rgb="FFD0D5DB"/></right><top style="thin"><color rgb="FFD0D5DB"/></top><bottom style="thin"><color rgb="FFD0D5DB"/></bottom><diagonal/></border>';
+<sheetViews><sheetView workbookViewId="0" showGridLines="0" zoomScale="90"><pane${split ? ` xSplit="${split}"` : ''} ySplit="${H}" topLeftCell="${col(split)}${H + 1}" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="16"/><cols>${cols.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c.w}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${rowsXml.join('')}</sheetData><autoFilter ref="A${H}:${last}"/><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup orientation="landscape" fitToHeight="0"/></worksheet>`;
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>
-<fills count="${3 + fills.length}"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1560BD"/></patternFill></fill>${fills.map(f => `<fill><patternFill patternType="solid"><fgColor rgb="FF${f}"/></patternFill></fill>`).join('')}</fills>
-<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>${bd}</borders>
+<fonts count="${fonts.length}">${fonts.map(([c, sz, b, u]) => `<font>${b ? '<b/>' : ''}${u ? '<u/>' : ''}<sz val="${sz}"/><color rgb="FF${c}"/><name val="Segoe UI"/></font>`).join('')}</fonts>
+<fills count="${fills.length + 2}"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fills.map(f => `<fill><patternFill patternType="solid"><fgColor rgb="FF${f}"/></patternFill></fill>`).join('')}</fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FF${XL.line}"/></bottom><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="${2 + fills.length}"><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
-<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-${fills.map((f, i) => `<xf numFmtId="0" fontId="0" fillId="${3 + i}" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>`).join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+<cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   const blob = zipStore([
     ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'],
     ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
-    ['xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Объекты" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+    ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${X(sheetName)}" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'${X(sheetName)}'!$A$${H}:$${col(n - 1)}$${H + Math.max(items.length, 1)}</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">'${X(sheetName)}'!$${H}:$${H}</definedName></definedNames></workbook>`],
     ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'],
     ['xl/styles.xml', styles], ['xl/worksheets/sheet1.xml', sheet]]);
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
@@ -804,24 +838,34 @@ $('#csv').onclick = () => {
   const intel = r => r.intel || {};
   const zo = k => z => z[k].map(o => o[0] + (o[1] ? ', ИНН ' + o[1] : '') + (o[2] ? ', ' + o[2] : '')).join('\n');
   const kd = mode === 'mine' ? MK : mode === 'zakl' ? 'z' : mode === 'tenders' ? 't' : 'o';
+  const mk = PUB ? [] : [{h: 'Отметка', w: 15, v: x => marks[x.name] || '', k: 'mark'}, {h: 'Кто отметил', w: 14, v: x => (markInfo[x.name] || {}).who || '', k: 'muted'}];
+  const num = {h: '№', w: 6, k: 'num'};
   const cols = kd === 'z'
-    ? [['Отметка', 14, z => marks[z.name] || ''], ['Кто отметил', 14, z => (markInfo[z.name] || {}).who || ''], ['Объект', 60, 'title'], ['Тип', 18, 'type'], ['Вид работ', 16, 'work'], ['Регион', 20, 'region'], ['Адрес', 36, 'addr'],
-       ['Проектировщик', 44, zo('pj')], ['Заказчик', 44, zo('zk')], ['Техзаказчик', 36, zo('tz')], ['Назначение', 30, 'what'], ['Экспертиза', 20, 'exp'],
-       ['Дата', 12, z => dmy(z.date)], ['Номер', 24, 'num'], ['Ссылка', 40, zLink]]
+    ? [num, ...mk, {h: 'Тип', w: 20, v: 'type', k: 'type'}, {h: 'Объект', w: 52, v: 'title', k: 'name'}, {h: 'Вид работ', w: 16, v: 'work'},
+       {h: 'Регион', w: 22, v: 'region'}, {h: 'Адрес', w: 32, v: 'addr'},
+       {h: 'Проектировщик', w: 40, v: zo('pj')}, {h: 'Заказчик', w: 40, v: zo('zk')}, {h: 'Техзаказчик', w: 32, v: zo('tz')},
+       {h: 'Назначение', w: 30, v: 'what'}, {h: 'Экспертиза', w: 18, v: 'exp', k: 'muted'}, {h: 'Дата', w: 12, v: z => dmy(z.date), k: 'muted'},
+       {h: 'Номер', w: 24, v: 'num', k: 'muted'}, {h: 'Ссылка', w: 14, v: zLink, k: 'link'}]
     : kd === 't'
-    ? [...(PUB ? [] : [['Отметка', 14, t => marks[t.name] || ''], ['Кто отметил', 14, t => (markInfo[t.name] || {}).who || '']]), ['Приоритет', 14, t => M.prio[t.prio]], ['Что закупают', 22, 'group'], ['Предмет', 60, 'title'], ['Заказчик', 34, 'customer'], ['Регион', 20, 'region'],
-       ['Цена', 16, 'price'], ['Заявки до', 14, t => dmy(t.deadline)], ['Площадка', 18, 'platform'], ['Номер', 18, 'num'], ['Ссылка', 40, 'link']]
-    : [...(PUB ? [] : [['Отметка', 14, r => marks[r.name] || ''], ['Кто отметил', 14, r => (markInfo[r.name] || {}).who || '']]), ['Вердикт', 16, r => intel(r).verdict || ''],
-       ['Название', 48, 'name'], ['Тип', 18, 'type'], ['Регион', 20, 'region'], ['Город', 16, 'city'], ['Стадия', 16, 'stage'], ['Бюджет', 14, 'budget'], ['Мест', 12, 'cap'],
-       ['Заказчик', 30, 'customer'], ['Генподрядчик', 30, 'gen'], ['Проектировщик', 30, 'designer'],
-       ['Телефон', 20, 'phone'], ['Почта', 24, 'email'], ['Сайт', 22, 'site'],
-       ['Контакты организаций (найдены автоматически)', 44, r => Object.values(r.orgs || {}).flatMap(os => os.map(o => `${o.n}: ${[...o.ph, ...o.em].join(', ')}`)).join('\n')],
-       ['Что известно (разведка)', 70, r => intel(r).note || r.news[r.news.length - 1] || ''], ['Что спросить', 50, r => intel(r).ask || ''],
-       ['Адрес', 30, 'addr'], ['Источники', 40, r => r.id >= ZID ? zLink(r) : (intel(r).src || []).join('\n')], ['Добавлен', 12, r => dmy(r.added)]];
-  const rows = window._res.map(r => cols.map(([, , k]) => typeof k === 'function' ? k(r) : r[k]));
-  const order = Object.keys(MARKS);
-  xlsx(cols.map(c => c[0]), cols.map(c => c[1]), rows, mode === 'zakl' ? 'заключения.xlsx' : mode === 'tenders' ? 'торги.xlsx' : mode === 'mine' ? 'отметки — ' + KINDS[MK].toLowerCase() + '.xlsx' : 'объекты.xlsx',
-    PUB ? null : (r, i) => (!PUB && i === 0 && order.indexOf(r[0]) >= 0) ? 2 + order.indexOf(r[0]) : 0);
+    ? [num, ...mk, {h: 'Приоритет', w: 13, v: t => M.prio[t.prio]}, {h: 'Что закупают', w: 22, v: 'group'}, {h: 'Предмет', w: 56, v: 'title', k: 'name'},
+       {h: 'Заказчик', w: 34, v: 'customer'}, {h: 'Регион', w: 22, v: 'region'}, {h: 'Цена', w: 16, v: 'price'},
+       {h: 'Заявки до', w: 13, v: t => dmy(t.deadline)}, {h: 'Площадка', w: 18, v: 'platform', k: 'muted'}, {h: 'Номер', w: 20, v: 'num', k: 'muted'},
+       {h: 'Ссылка', w: 14, v: 'link', k: 'link'}]
+    : [num, ...mk, {h: 'Объект', w: 22, v: r => r.obj || r.type, k: 'type'}, {h: 'Название', w: 42, v: 'name', k: 'name'},
+       {h: 'Вердикт', w: 14, v: r => intel(r).verdict || ''}, {h: 'Стадия', w: 17, v: 'stage'}, {h: 'Бюджет', w: 16, v: 'budget'}, {h: 'Мест', w: 12, v: 'cap'},
+       {h: 'Регион', w: 24, v: 'region'}, {h: 'Город', w: 18, v: 'city'}, {h: 'Адрес', w: 28, v: 'addr'},
+       {h: 'Заказчик', w: 30, v: 'customer'}, {h: 'Ген. подрядчик', w: 28, v: 'gen'}, {h: 'Проектировщик', w: 30, v: 'designer'},
+       {h: 'Телефон', w: 20, v: 'phone'}, {h: 'Почта', w: 26, v: 'email', k: 'links'}, {h: 'Сайт', w: 22, v: 'site', k: 'links'},
+       {h: 'Контакты организаций', w: 40, v: r => Object.values(r.orgs || {}).flatMap(os => os.map(o => `${o.n}: ${[...o.ph, ...o.em].join(', ')}`)).join('\n')},
+       {h: 'Что известно', w: 70, v: r => intel(r).note || r.news[r.news.length - 1] || ''}, {h: 'Что спросить', w: 44, v: r => intel(r).ask || ''},
+       {h: 'Источники', w: 36, v: r => (intel(r).src || []).join('\n'), k: 'links'},
+       {h: 'Добавлен', w: 12, v: r => dmy(r.added), k: 'muted'}, {h: 'Федеральный округ', w: 12, v: 'fo', k: 'muted'}];
+  const what = {o: 'объектов', z: 'заключений', t: 'торгов'}[kd], list = window._res || [];
+  const title = mode === 'mine' ? 'Отметки — ' + KINDS[MK].toLowerCase() : {o: PUB ? M.title || 'Выбранные объекты' : 'Выбранные объекты', z: 'Заключения экспертизы', t: 'Торги'}[kd];
+  const filt = [...document.querySelectorAll('#active .chip')].map(b => b.textContent.replace(/\s*✕\s*$/, '').trim()).filter(Boolean);
+  const subtitle = `Выгружено ${new Date().toLocaleDateString('ru')} · ${list.length.toLocaleString('ru')} ${what}${filt.length ? ' · ' + filt.join(', ') : ''}`;
+  xlsx({title, subtitle, cols, items: list, sheet: KINDS[kd] || 'Объекты',
+    name: (mode === 'mine' ? 'отметки — ' + KINDS[MK].toLowerCase() : {o: 'объекты', z: 'заключения', t: 'торги'}[kd]) + (filt.length === 1 ? ' — ' + filt[0].replace(/[\\/:*?"<>|«»]/g, '') : '') + '.xlsx'});
 };
 /* выгрузка страницей: тот же сайт одним файлом, внутри только найденные объекты (или торги) */
 $('#page').onclick = () => {
@@ -829,7 +873,7 @@ $('#page').onclick = () => {
   if (!list.length) return alert('Список пуст — выгружать нечего.');
   const title = t ? 'Открытые торги' : 'Выбранные объекты';
   const clean = ({_h, closed, ...r}) => ({...r, mark: false});
-  const {sync, ...meta} = M;
+  const {sync, dealers, zakl, ...meta} = M;   // ссылка на таблицу отметок и список дилеров с их контактами в файл не попадают
   Object.assign(meta, {pub: true, title, types: M.types.filter(x => list.some(r => r.type === x))});
   const json = JSON.stringify({meta, rows: t ? [] : list.map(clean), tenders: t ? list.map(clean) : []}).replace(/<\//g, '<\\/');
   const a0 = pageSource.indexOf('const DATA = '), a1 = pageSource.indexOf(';\nconst M = DATA.meta', a0);
