@@ -245,6 +245,13 @@ const STOP_LBL = ['0', '50 млн', '100 млн', '500 млн', '1 млрд', '1
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const norm = s => String(s || '').toLowerCase().replace(/ё/g, 'е');
+// слово ищем с начала слова: «гок» не должен находиться внутри «многоквартирный»
+const hasW = (h, w) => { for (let i = h.indexOf(w); i >= 0; i = h.indexOf(w, i + 1)) {
+  if (i > 0 && /[a-zа-я0-9]/.test(h[i - 1])) continue;
+  if (w.length > 3) return true;
+  // короткое (ГОК, ЖК, ТЭЦ) — целым словом или с падежным окончанием: «ГОКа», «ГОКом», но не «ГОКУ» (казённое учреждение)
+  const rest = (h.slice(i + w.length).match(/^[a-zа-я0-9]*/) || [''])[0];
+  if (['', 'а', 'е', 'ом', 'ов', 'ам', 'ах', 'и', 'ы'].includes(rest)) return true; } return false; };
 const dmy = s => s ? s.slice(0, 10).split('-').reverse().join('.') : '';
 
 /* поиск со словоформами: «больницы» → «больниц» */
@@ -333,7 +340,7 @@ const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
 const budgetOn = () => S.bmin > 0 || S.bmax < STOPS.length - 1;
 
 function pass(r, skip){
-  if (S.q){ for (const w of S.q) if (!r._h.includes(w)) return false; }
+  if (S.q){ for (const w of S.q) if (!hasW(r._h, w)) return false; }
   if (mode === 'fresh' && r.added < weekAgo) return false;
   if (mode === 'dealers'){
     const dm = DM[r.name]; if (!dm) return false;
@@ -358,7 +365,7 @@ function pass(r, skip){
 }
 function passT(t, skip){
   if (t.closed) return false;                  // закончившиеся торги видны только в «Отметках»
-  if (S.q){ for (const w of S.q) if (!t._h.includes(w)) return false; }
+  if (S.q){ for (const w of S.q) if (!hasW(t._h, w)) return false; }
   if (skip !== 'region' && S.regions.size && !S.regions.has(t.region)) return false;
   return true;
 }
@@ -399,7 +406,7 @@ async function loadZakl(){
   if (mode === 'zakl' || mode === 'mine' || S.q) render();
 }
 function passZ(z, skip){
-  if (S.q){ for (const w of S.q) if (!z._h.includes(w)) return false; }
+  if (S.q){ for (const w of S.q) if (!hasW(z._h, w)) return false; }
   if (skip !== 'ze' && S.ze.size && !S.ze.has(z.exp)) return false;
   if (skip !== 'type' && S.types.size && !S.types.has(z.type)) return false;
   if (skip !== 'region' && S.regions.size && !S.regions.has(z.region)) return false;
